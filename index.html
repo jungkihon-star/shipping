@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Shipping RAG Bot</title>
+  <style>
+    :root{
+      --bg:#0b0f14; --panel:#121820; --panel-2:#0f141b; --text:#e7edf3; --muted:#9bb0c3; --accent:#3a83f6; --accent-2:#2a6bd4; --ok:#2aa876; --warn:#e2b039; --err:#d05252;
+      --border: #1c2531;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%}
+    body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
+    .app{display:flex;flex-direction:column;height:100%}
+    header{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--border);background:linear-gradient(180deg,var(--panel),var(--panel-2))}
+    header .title{font-weight:600}
+    header .small{color:var(--muted);font-size:12px}
+    main{flex:1;overflow:auto;padding:20px}
+    .container{max-width:860px;margin:0 auto}
+    .bubble{display:flex;gap:12px;margin:14px 0}
+    .bubble .avatar{width:28px;height:28px;border-radius:6px;background:#1c2836;display:flex;align-items:center;justify-content:center;font-weight:700;color:#9fc1ff;flex:0 0 28px}
+    .bubble .msg{max-width:100%;padding:14px 16px;border:1px solid var(--border);border-radius:12px;background:var(--panel)}
+    .bubble.user{justify-content:flex-end}
+    .bubble.user .avatar{order:2;background:#2a3a50;color:#fff}
+    .bubble.user .msg{background:#0e1520;border-color:#182234}
+    .meta{margin-top:8px;color:var(--muted);font-size:12px}
+
+    .input{position:sticky;bottom:0;border-top:1px solid var(--border);background:linear-gradient(180deg,var(--panel-2),var(--panel));padding:12px}
+    .composer{max-width:860px;margin:0 auto;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:8px;display:flex;gap:8px}
+    textarea{flex:1;resize:none;max-height:180px;min-height:44px;background:transparent;border:none;outline:none;color:var(--text);padding:8px}
+    .controls{display:flex;gap:8px;align-items:center}
+    button{height:36px;padding:0 12px;border:1px solid var(--border);background:var(--accent);color:#fff;border-radius:8px;cursor:pointer}
+    button.secondary{background:#182234}
+    button:disabled{opacity:.65;cursor:not-allowed}
+    .row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+
+    details.sources{margin-top:10px}
+    details.sources summary{cursor:pointer;color:var(--muted)}
+    .src{border-left:3px solid var(--accent);padding:8px 10px;margin:8px 0;background:#0e1520;border:1px solid var(--border);border-radius:8px}
+
+    .spinner{width:16px;height:16px;border:2px solid #5977a6;border-top-color:transparent;border-radius:50%;display:inline-block;animation:spin .9s linear infinite;vertical-align:middle}
+    @keyframes spin{to{transform:rotate(360deg)}}
+
+    .topbar{display:flex;gap:10px;align-items:center;margin-top:4px}
+    .pill{font-size:12px;padding:4px 8px;background:#0f1825;border:1px solid var(--border);border-radius:999px;color:var(--muted)}
+    select, input[type=number]{height:30px;background:#0c131d;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:0 8px}
+    code{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;word-break:break-word}
+    pre{white-space:pre-wrap}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="title">Shipping RAG Bot</div>
+      <div class="small">Chat 스타일 인터페이스</div>
+      <div class="topbar" style="margin-left:auto">
+        <span class="pill">API: Cloud Run</span>
+        <label class="pill">top_k <input id="topk" type="number" value="5" min="1" max="20"></label>
+        <label class="pill">max_tokens <input id="maxt" type="number" value="400" min="64" max="2000"></label>
+      </div>
+    </header>
+
+    <main>
+      <div class="container" id="chat"></div>
+    </main>
+
+    <div class="input">
+      <div class="composer">
+        <textarea id="q" placeholder="질문을 입력하십시오. 예) FFA가 무엇이며 어떤 용도로 쓰이나?" autofocus></textarea>
+        <div class="controls">
+          <button id="send">전송</button>
+          <button class="secondary" id="regen" disabled>다시 생성</button>
+          <button class="secondary" id="clear">초기화</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+// 1) 서비스 URL을 여기에 설정
+const SERVICE_URL = "https://shipping-rag-bot-1087026606299.asia-southeast1.run.app"; // 필요시 교체
+
+// 간단한 상태
+let lastUserMessage = null;
+const chat = document.getElementById('chat');
+const qEl = document.getElementById('q');
+const sendBtn = document.getElementById('send');
+const regenBtn = document.getElementById('regen');
+const clearBtn = document.getElementById('clear');
+
+function msgBubble(role, content, meta){
+  const wrap = document.createElement('div');
+  wrap.className = 'bubble ' + (role==='user'?'user':'assistant');
+  const avatar = document.createElement('div');
+  avatar.className = 'avatar';
+  avatar.textContent = role==='user' ? 'U' : 'A';
+
+  const msg = document.createElement('div');
+  msg.className = 'msg';
+  const body = document.createElement('div');
+  body.innerText = content;
+  msg.appendChild(body);
+
+  if (meta && meta.sources && meta.sources.length){
+    const det = document.createElement('details');
+    det.className = 'sources';
+    const sum = document.createElement('summary');
+    sum.textContent = `출처 ${meta.sources.length}개`;
+    det.appendChild(sum);
+    meta.sources.forEach((s,i)=>{
+      const d = document.createElement('div');
+      d.className = 'src';
+      d.innerHTML = `<div><strong>[${i+1}] ${s.source||s.id||''}</strong> (score: ${typeof s.score==='number'?s.score.toFixed(3):s.score})</div>`+
+                    `<div>${(s.text||'').replace(/</g,'&lt;')}</div>`;
+      det.appendChild(d);
+    });
+    msg.appendChild(det);
+  }
+
+  if(meta && meta.loading){
+    const m = document.createElement('div');
+    m.className = 'meta';
+    m.innerHTML = '<span class="spinner"></span> 응답 생성 중';
+    msg.appendChild(m);
+  } else if (meta && meta.error){
+    const m = document.createElement('div');
+    m.className = 'meta';
+    m.style.color = 'var(--err)';
+    m.textContent = meta.error;
+    msg.appendChild(m);
+  }
+
+  wrap.appendChild(avatar);
+  wrap.appendChild(msg);
+  chat.appendChild(wrap);
+  chat.scrollTop = chat.scrollHeight;
+  return wrap;
+}
+
+function setBusy(v){
+  qEl.disabled = v; sendBtn.disabled = v; regenBtn.disabled = v; clearBtn.disabled = v;
+}
+
+async function ask(question){
+  lastUserMessage = question;
+  msgBubble('user', question);
+  const loading = msgBubble('assistant', '', {loading:true});
+  setBusy(true);
+  try{
+    const top_k = Number(document.getElementById('topk').value||5);
+    const max_tokens = Number(document.getElementById('maxt').value||400);
+
+    const r = await fetch(`${SERVICE_URL}/api/ask`, {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({query: question, top_k, max_tokens})
+    });
+    const j = await r.json();
+
+    // 렌더 교체
+    loading.querySelector('.msg').firstChild.textContent = j.answer || '응답 없음';
+    const metaNode = loading.querySelector('.meta');
+    if (metaNode) metaNode.remove();
+    if (j.sources) {
+      const det = document.createElement('details');
+      det.className = 'sources';
+      const sum = document.createElement('summary');
+      sum.textContent = `출처 ${j.sources.length}개`;
+      det.appendChild(sum);
+      j.sources.forEach((s,i)=>{
+        const d = document.createElement('div'); d.className='src';
+        d.innerHTML = `<div><strong>[${i+1}] ${s.source||s.id||''}</strong> (score: ${typeof s.score==='number'?s.score.toFixed(3):s.score})</div>`+
+                      `<div>${(s.text||'').replace(/</g,'&lt;')}</div>`;
+        det.appendChild(d);
+      });
+      loading.querySelector('.msg').appendChild(det);
+    }
+  }catch(e){
+    loading.querySelector('.msg').firstChild.textContent = '';
+    const metaNode = loading.querySelector('.meta'); if (metaNode) metaNode.remove();
+    loading.querySelector('.msg').appendChild(Object.assign(document.createElement('div'),{className:'meta',style:'color:var(--err)',textContent:`오류: ${e.message}`}));
+  }finally{
+    setBusy(false);
+    regenBtn.disabled = !lastUserMessage;
+  }
+}
+
+sendBtn.onclick = ()=>{
+  const q = qEl.value.trim();
+  if(!q) return; qEl.value=''; ask(q);
+};
+regenBtn.onclick = ()=>{ if(lastUserMessage) ask(lastUserMessage); };
+clearBtn.onclick = ()=>{ chat.innerHTML=''; lastUserMessage=null; regenBtn.disabled=true; };
+
+qEl.addEventListener('keydown', e=>{
+  if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); sendBtn.click(); }
+});
+
+// 시작 안내 메시지
+msgBubble('assistant', '질문을 입력하십시오. 제공된 컨텍스트 범위에서만 답변합니다. 단정할 수 없으면 "자료 없음"을 반환합니다.');
+</script>
+</body>
+</html>
